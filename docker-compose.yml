@@ -1,0 +1,133 @@
+services:
+  # Приложение NestJS: отвечает на HTTP-запросы и кладёт задачи в очередь
+  nestjs-app-drizzle:
+    build:
+      context: .
+      dockerfile: docker/node.Dockerfile
+      target: development
+    image: nestjs-drizzle:dev
+    pull_policy: never
+    container_name: nestjs-app-drizzle
+    init: true
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - .:/app
+      - node_modules:/app/node_modules
+    ports:
+      - "${APP_PORT:-3000}:3000"
+      - "127.0.0.1:${DEBUG_PORT:-9229}:9229"
+    networks:
+      - nestjs-drizzle-network
+    depends_on:
+      nestjs-postgres-drizzle:
+        condition: service_healthy
+      nestjs-redis-drizzle:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health/ready').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  # Worker — задачи из очереди и расписание (то же приложение без HTTP).
+  # Собирает код сам, в папку dist-worker/, и не зависит от перезапусков приложения
+  nestjs-worker-drizzle:
+    image: nestjs-drizzle:dev
+    pull_policy: never
+    container_name: nestjs-worker-drizzle
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    env_file: .env
+    volumes:
+      - .:/app
+      - node_modules:/app/node_modules
+    command: [ "npm", "run", "worker:docker" ]
+    networks:
+      - nestjs-drizzle-network
+    depends_on:
+      nestjs-app-drizzle:
+        condition: service_started
+      nestjs-postgres-drizzle:
+        condition: service_healthy
+      nestjs-redis-drizzle:
+        condition: service_healthy
+
+  # База данных PostgreSQL
+  nestjs-postgres-drizzle:
+    image: postgres:18.7-alpine
+    container_name: nestjs-postgres-drizzle
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_DATABASE}
+      POSTGRES_USER: ${DB_USERNAME}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    ports:
+      - "127.0.0.1:${DB_FORWARD_PORT:-5432}:5432"
+    networks:
+      - nestjs-drizzle-network
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U $$POSTGRES_USER -d $$POSTGRES_DB" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Redis — очередь задач BullMQ
+  nestjs-redis-drizzle:
+    image: redis:8.12.2-alpine
+    container_name: nestjs-redis-drizzle
+    restart: unless-stopped
+    # noeviction: при нехватке памяти Redis откажет в записи, но не удалит задачи
+    command: [ "redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction", "--requirepass", "${REDIS_PASSWORD:-}" ]
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-}
+    volumes:
+      - redis-data:/data
+    ports:
+      - "127.0.0.1:${REDIS_FORWARD_PORT:-6379}:6379"
+    networks:
+      - nestjs-drizzle-network
+    healthcheck:
+      test: [ "CMD-SHELL", "redis-cli ping | grep -q PONG" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # Только для разработки: интерфейс управления БД (pgAdmin)
+  nestjs-pgadmin-drizzle:
+    image: dpage/pgadmin4:9.20
+    container_name: nestjs-pgadmin-drizzle
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD}
+    ports:
+      - "127.0.0.1:${PGADMIN_PORT:-8080}:80"
+    networks:
+      - nestjs-drizzle-network
+    healthcheck:
+      test: [ "CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/misc/ping" ]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      nestjs-postgres-drizzle:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  redis-data:
+  node_modules:
+
+networks:
+  nestjs-drizzle-network:
+    driver: bridge
