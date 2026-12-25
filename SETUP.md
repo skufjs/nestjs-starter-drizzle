@@ -92,7 +92,7 @@ cd my-project
 
 ```bash
 rsync -a --exclude .git --exclude .idea --exclude .DS_Store --exclude README.md --exclude SETUP.md \
-  ~/WorkSpace/nestjs/nestjs-starter-drizzle/ ./
+  ~/WorkSpace/boilerplates/nestjs/nestjs-starter-drizzle/ ./
 ```
 
 Команда добавит новые файлы и заменит четыре, созданных Nest: `src/main.ts`, `src/app.module.ts`, `tsconfig.json` и `.gitignore`. Копируйте сразу после шага 1, пока своего кода в проекте нет.
